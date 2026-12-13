@@ -4,7 +4,7 @@
 
 - [Cloudflare アカウント](https://dash.cloudflare.com/sign-up)
 - [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/) (`pnpm add -g wrangler`)
-- Node.js 22+
+- Node.js 22.19.0+
 - pnpm
 
 ## 初回セットアップ
