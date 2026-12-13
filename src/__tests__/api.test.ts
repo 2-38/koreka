@@ -248,6 +248,21 @@ describe('API endpoints', () => {
       expect(body.error).toBe('hostName required');
     });
 
+    it.each([
+      ['http://localhost:8787', 'ws://localhost:8787'],
+      ['https://example.com', 'wss://example.com'],
+    ])('returns a clean WebSocket URL for %s even with a query string', async (origin, wsOrigin) => {
+      const res = await app.request(`${origin}/api/rooms?source=invite`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostName: 'Host' }),
+      }, makeEnv(db));
+
+      expect(res.status).toBe(201);
+      const { code, wsUrl } = await res.json() as { code: string; wsUrl: string };
+      expect(wsUrl).toBe(`${wsOrigin}/api/rooms/${code}/ws`);
+    });
+
     it('creates room and returns code and roomId', async () => {
       const env = makeEnv(db);
       const res = await app.request('http://example.com/api/rooms', {

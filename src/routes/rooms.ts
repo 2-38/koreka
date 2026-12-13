@@ -92,10 +92,12 @@ rooms.post('/', async (c) => {
       continue;
     }
 
+    const socket = new URL(`/api/rooms/${code}/ws`, c.req.url);
+    socket.protocol = socket.protocol === 'https:' ? 'wss:' : 'ws:';
     const response: CreateRoomResponse = {
       roomId: roomId.toString(),
       code,
-      wsUrl: `${c.req.url.replace('http', 'ws').replace('/api/rooms', '')}/api/rooms/${code}/ws`,
+      wsUrl: socket.href,
     };
 
     return c.json(response, 201);
