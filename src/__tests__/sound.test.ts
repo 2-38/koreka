@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { sound } from '../../frontend/src/lib/sound';
 
 // sound.ts のロジックをテスト（Web Audio APIはブラウザ依存なのでロジック部分のみ）
 
@@ -21,45 +22,51 @@ describe('サウンドエフェクト', () => {
 
     beforeEach(() => {
       storage = new Map();
+      vi.stubGlobal('localStorage', {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+      });
     });
 
-    function isSoundEnabled(): boolean {
-      return storage.get('koreka-sound-enabled') !== 'false';
-    }
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
 
-    function setSoundEnabled(enabled: boolean): void {
-      storage.set('koreka-sound-enabled', String(enabled));
-    }
-
-    function toggleSound(): boolean {
-      const next = !isSoundEnabled();
-      setSoundEnabled(next);
-      return next;
-    }
+    it('does not create an audio context or schedule notes while muted', () => {
+      const audio = vi.fn();
+      const timer = vi.fn();
+      vi.stubGlobal('AudioContext', audio);
+      vi.stubGlobal('setTimeout', timer);
+      sound.setEnabled(false);
+      sound.play('ready');
+      sound.play('playerJoin');
+      expect(audio).not.toHaveBeenCalled();
+      expect(timer).not.toHaveBeenCalled();
+    });
 
     it('デフォルトではON', () => {
-      expect(isSoundEnabled()).toBe(true);
+      expect(sound.enabled).toBe(true);
     });
 
     it('OFFに切り替えられる', () => {
-      setSoundEnabled(false);
-      expect(isSoundEnabled()).toBe(false);
+      sound.setEnabled(false);
+      expect(sound.enabled).toBe(false);
     });
 
     it('ONに戻せる', () => {
-      setSoundEnabled(false);
-      setSoundEnabled(true);
-      expect(isSoundEnabled()).toBe(true);
+      sound.setEnabled(false);
+      sound.setEnabled(true);
+      expect(sound.enabled).toBe(true);
     });
 
     it('トグルで切り替わる', () => {
-      expect(toggleSound()).toBe(false);
-      expect(toggleSound()).toBe(true);
-      expect(toggleSound()).toBe(false);
+      expect(sound.toggle()).toBe(false);
+      expect(sound.toggle()).toBe(true);
+      expect(sound.toggle()).toBe(false);
     });
 
     it('localStorage キーが正しい', () => {
-      setSoundEnabled(false);
+      sound.setEnabled(false);
       expect(storage.get('koreka-sound-enabled')).toBe('false');
     });
   });
