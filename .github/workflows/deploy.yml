@@ -17,6 +17,10 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
         run: |
+          if [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           status=0
           git diff --quiet "$BEFORE" HEAD -- . ':(exclude)src/__tests__/**' ':(exclude).github/workflows/deploy.yml' || status=$?
           case "$status" in
