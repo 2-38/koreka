@@ -345,6 +345,88 @@ describe('API endpoints', () => {
       const body = await res.json() as { error: string };
       expect(body.error).toBe('no_cards_available');
     });
+
+    it('caps custom cards at 50, trims blanks, truncates text at 100 chars, and serves room info', async () => {
+      const env = makeEnv(db);
+      const longCard = `  ${'あ'.repeat(120)}  `;
+      const customCards = [longCard, '   ', ...Array.from({ length: 60 }, (_, i) => `  card-${i}  `)];
+      const initSpy = vi.spyOn(env.ROOM, 'get');
+      let capturedCards: Card[] = [];
+      initSpy.mockImplementation((id) => {
+        const stub = MockRoomNamespace.prototype.get.call(env.ROOM, id as unknown as { code: string });
+        return {
+          fetch: async (req: Request) => {
+            if (req.url.endsWith('/init')) {
+              const payload = await req.clone().json() as { cards: Card[] };
+              capturedCards = payload.cards;
+            }
+            return stub.fetch(req);
+          },
+        } as unknown as DurableObjectStub;
+      });
+
+      const res = await app.request('http://example.com/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostName: 'Host', settings: { customCards } }),
+      }, env);
+      expect(res.status).toBe(201);
+      const { code } = await res.json() as { code: string };
+      // First 50 items include 1 blank entry which is filtered out -> 49 valid cards
+      expect(capturedCards).toHaveLength(49);
+      expect(capturedCards[0]?.text).toBe('あ'.repeat(100));
+      expect(capturedCards[1]?.text).toBe('card-0');
+
+      const infoRes = await app.request(`http://example.com/api/rooms/${code}`, {}, env);
+      expect(infoRes.status).toBe(200);
+      const info = await infoRes.json() as { code: string; phase: string };
+      expect(info).toMatchObject({ code, phase: 'waiting' });
+    });
+
+    it('returns 500 without inserting into D1 when Room Durable Object init fails', async () => {
+      const env = makeEnv(db);
+      vi.spyOn(env.ROOM, 'get').mockReturnValue({
+        fetch: async () => new Response('init error', { status: 500 }),
+      } as unknown as DurableObjectStub);
+
+      const res = await app.request('http://example.com/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostName: 'Host' }),
+      }, env);
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ error: 'room_init_failed' });
+      expect(db.inserts.filter((entry) => entry.query.includes('INSERT INTO rooms'))).toHaveLength(0);
+    });
+
+    it('ignores invalid category names instead of binding them in the card query', async () => {
+      const queries: Array<{ query: string; params: (string | number)[] }> = [];
+      const prepareSpy = vi.spyOn(db, 'prepare');
+      prepareSpy.mockImplementation((query: string) => {
+        const stmt = MockD1Database.prototype.prepare.call(db, query);
+        const origBind = stmt.bind.bind(stmt);
+        stmt.bind = (...params: (string | number)[]) => {
+          queries.push({ query, params });
+          return origBind(...params);
+        };
+        return stmt;
+      });
+
+      const res = await app.request('http://example.com/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hostName: 'Host',
+          settings: { categories: ['adventure', 'unknown_cat', "'; DROP TABLE cards;--"] },
+        }),
+      }, makeEnv(db));
+      expect(res.status).toBe(201);
+      const cardQuery = queries.find((q) => q.query.includes('FROM cards'));
+      expect(cardQuery).toBeDefined();
+      expect(cardQuery?.query).toContain('AND category IN (?)');
+      expect(cardQuery?.params[0]).toBe('adventure');
+      expect(cardQuery?.params).not.toContain('unknown_cat');
+    });
   });
 
   describe('GET /api/admin/stats', () => {
