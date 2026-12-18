@@ -209,6 +209,23 @@ describe('Player Kick', () => {
     expect(playersBroadcast).toBeUndefined();
   });
 
+  it('同じキックを再送しても残りの参加者を切断せず、一覧を再送しない', async () => {
+    const { ws1, ws3, aliceId, bobId, charlieId } = await setup3Players();
+    await sendMsg(room, ws1, { type: 'kick', playerId: bobId });
+    ws1.clearSent();
+    ws3.clearSent();
+
+    await sendMsg(room, ws1, { type: 'kick', playerId: bobId });
+
+    for (const ws of [ws1, ws3]) {
+      expect(ws.readyState).toBe(1);
+      expect(getSent(ws).filter(m => m.type === 'players')).toHaveLength(0);
+    }
+    const res = await room.fetch(new Request('http://internal/info'));
+    const info = await res.json() as { players: { id: string }[] };
+    expect(info.players.map(p => p.id).sort()).toEqual([aliceId, charlieId].sort());
+  });
+
   it('キック後に /info でプレイヤー数が正しく減っている', async () => {
     const { ws1, bobId } = await setup3Players();
 
