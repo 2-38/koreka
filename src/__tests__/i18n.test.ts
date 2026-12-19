@@ -102,3 +102,26 @@ describe('i18n', () => {
     }
   });
 });
+
+describe('shared game result', () => {
+  for (const { code } of LANGS) {
+    it(`includes the chosen title and vote ratio in ${code}`, () => {
+      const title = '夜の散歩 🌙';
+      const message = translate('result.share_text', code, title, 2, 7);
+      expect(message).toContain(title);
+      expect(message).toContain('2/7');
+      expect(message).not.toMatch(/\{\d+\}/);
+      expect(message.split('\n\n')).toHaveLength(2);
+    });
+  }
+});
+
+it('treats custom titles as literal text while interpolating the score', () => {
+  const title = '散歩 {1} $& $$ {2}';
+  for (const { code } of LANGS) {
+    const message = translate('result.share_text', code, title, 2, 7);
+    expect(message).toContain(title);
+    expect(message).toContain('2/7');
+  }
+  expect(translate('game.cards_left', 'en', 0)).toBe('0/{1} left');
+});
