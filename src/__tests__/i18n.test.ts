@@ -102,3 +102,16 @@ describe('i18n', () => {
     }
   });
 });
+
+describe('shared game result', () => {
+  for (const { code } of LANGS) {
+    it(`includes the chosen title and vote ratio in ${code}`, () => {
+      const title = '夜の散歩 🌙';
+      const message = translate('result.share_text', code, title, 2, 7);
+      expect(message).toContain(title);
+      expect(message).toContain('2/7');
+      expect(message).not.toMatch(/\{\d+\}/);
+      expect(message.split('\n\n')).toHaveLength(2);
+    });
+  }
+});
