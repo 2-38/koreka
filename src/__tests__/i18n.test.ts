@@ -115,3 +115,13 @@ describe('shared game result', () => {
     });
   }
 });
+
+it('treats custom titles as literal text while interpolating the score', () => {
+  const title = '散歩 {1} $& $$ {2}';
+  for (const { code } of LANGS) {
+    const message = translate('result.share_text', code, title, 2, 7);
+    expect(message).toContain(title);
+    expect(message).toContain('2/7');
+  }
+  expect(translate('game.cards_left', 'en', 0)).toBe('0/{1} left');
+});

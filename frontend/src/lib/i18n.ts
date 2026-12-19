@@ -229,9 +229,8 @@ export function detectLang(): Lang {
 export function translate(key: string, lang: Lang, ...args: (string | number)[]): string {
   const entry = translations[key];
   if (!entry) return key;
-  let text = entry[lang] ?? entry['ja'] ?? key;
-  args.forEach((arg, i) => {
-    text = text.replace(`{${i}}`, String(arg));
-  });
-  return text;
+  const text = entry[lang] ?? entry['ja'] ?? key;
+  return text.replace(/\{(\d+)\}/g, (placeholder, index: string) =>
+    Number(index) < args.length ? String(args[Number(index)]) : placeholder
+  );
 }
