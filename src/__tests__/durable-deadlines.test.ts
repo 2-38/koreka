@@ -5,10 +5,14 @@ import type { Card, ClientMessage, ServerMessage } from '../types';
 
 class MockWebSocket {
   sent: string[] = [];
+  closeCalls: Array<{ code?: number; reason?: string }> = [];
   readyState = 1;
   private _attachment: unknown = null;
   send(data: string) { this.sent.push(data); }
-  close() { this.readyState = 3; }
+  close(code?: number, reason?: string) {
+    this.closeCalls.push({ code, reason });
+    this.readyState = 3;
+  }
   serializeAttachment(data: unknown) { this._attachment = structuredClone(data); }
   deserializeAttachment() { return this._attachment; }
   getSent(): ServerMessage[] { return this.sent.map(s => JSON.parse(s)); }
@@ -50,6 +54,7 @@ function makeMockState() {
       get: vi.fn(async (key: string) => store.get(key)),
       put: vi.fn(async (key: string, value: unknown) => { store.set(key, value); }),
       delete: vi.fn(async (key: string) => store.delete(key)),
+      deleteAll: vi.fn(async () => { store.clear(); }),
       setAlarm: vi.fn(async () => {}),
     },
   } as unknown as DurableObjectState;
@@ -242,5 +247,57 @@ describe('Durable deadlines (storage + alarm による再起動耐久)', () => {
     const msgs = getSent(ws1b);
     expect(msgs.find(m => m.type === 'welcome')).toBeDefined();
     expect(msgs.find(m => m.type === 'deal')).toBeUndefined();
+  });
+
+  it('2時間TTL到達時は全WSをroom_expiredで閉じ、storageを全削除して締切処理や再alarmを行わない', async () => {
+    const { ws1, ws2 } = await setupSelecting();
+    const ttlAt = store.get('ttlAt') as number;
+    expect(typeof ttlAt).toBe('number');
+
+    ws1.clearSent();
+    ws2.clearSent();
+    const alarmCallsBefore = setAlarmCalls(state).length;
+
+    const restored = new RoomDurableObject(state, {});
+    vi.setSystemTime(ttlAt);
+    await restored.alarm();
+
+    expect(ws1.closeCalls).toEqual([{ code: 1000, reason: 'room_expired' }]);
+    expect(ws2.closeCalls).toEqual([{ code: 1000, reason: 'room_expired' }]);
+    expect(state.storage.deleteAll).toHaveBeenCalledTimes(1);
+    expect(store.size).toBe(0);
+    expect(getSent(ws1)).toEqual([]);
+    expect(getSent(ws2)).toEqual([]);
+    expect(setAlarmCalls(state).length).toBe(alarmCallsBefore);
+
+    const afterExpiry = new RoomDurableObject(state, {});
+    const lateWs = new MockWebSocket();
+    await sendMsg(afterExpiry, lateWs, { type: 'join', name: 'Charlie' });
+    expect(getSent(lateWs)).toContainEqual({ type: 'error', message: 'room_not_found' });
+  });
+
+  it('ゲーム中のrestartで選択・投票締切を削除し、TTLのみ残して古いタイマーの発火を防ぐ', async () => {
+    const { ws1, ws2 } = await setupFinalVote();
+    const ttlAt = store.get('ttlAt') as number;
+    expect(typeof store.get('voteDeadlineAt')).toBe('number');
+
+    ws1.clearSent();
+    ws2.clearSent();
+    await sendMsg(room, ws1, { type: 'restart' });
+
+    expect(store.has('selectDeadlineAt')).toBe(false);
+    expect(store.has('voteDeadlineAt')).toBe(false);
+    expect(store.get('ttlAt')).toBe(ttlAt);
+    expect(setAlarmCalls(state).at(-1)).toBe(ttlAt);
+
+    ws1.clearSent();
+    ws2.clearSent();
+    await vi.advanceTimersByTimeAsync(31_000);
+    await room.alarm();
+
+    expect(getSent(ws1)).toEqual([]);
+    expect(getSent(ws2)).toEqual([]);
+    const infoRes = await room.fetch(new Request('http://internal/info'));
+    expect(await infoRes.json()).toMatchObject({ phase: 'waiting', round: 0 });
   });
 });
