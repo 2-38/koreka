@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Card, ServerMessage } from '../types';
 
 // --- Mocks for Cloudflare runtime ---
@@ -183,29 +183,169 @@ describe('input validation', () => {
   });
 
   describe('card generation input validation', () => {
-    it('count is clamped to maximum of 10', async () => {
-      // We can't actually test the generate endpoint without mocking Gemini,
-      // but we test the API is reachable and validates the key
+    let fakeNow = 1_800_000_000_000;
+    let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      fakeNow += 120_000;
+      vi.setSystemTime(fakeNow);
+    });
+
+    afterEach(() => {
+      fetchSpy?.mockRestore();
+      fetchSpy = null;
+      vi.useRealTimers();
+    });
+
+    function mockGeminiResponse(text: string, status = 200) {
+      fetchSpy?.mockRestore();
+      fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text }] } }],
+          }),
+          { status, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      return fetchSpy;
+    }
+
+    it('count is clamped to maximum of 10, parses fenced JSON, truncates text, and normalizes unknown categories', async () => {
+      const longText = 'あ'.repeat(120);
+      const generated = [
+        { text: longText, category: 'unknown_category' },
+        ...Array.from({ length: 14 }, (_, i) => ({ text: `お題${i + 1}`, category: 'food' })),
+      ];
+      const fetchMock = mockGeminiResponse(`\`\`\`json\n${JSON.stringify(generated)}\n\`\`\``);
       const env = makeEnv(db);
+
       const res = await app.request('http://example.com/api/cards/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ count: 100, context: {} }),
+        body: JSON.stringify({ count: 100, context: { time: '夜', mood: '盛り上がりたい', playerCount: 4 } }),
       }, env);
-      // With test-key, Gemini will fail but it should attempt the call
-      // (rate limit or API error, not a validation error)
-      expect([429, 502]).toContain(res.status);
+
+      expect(res.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [calledUrl, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(calledUrl).toContain('generativelanguage.googleapis.com');
+      expect(String(init.body)).toContain('10枚のカードを生成してください。');
+
+      const body = await res.json() as { cards: Card[] };
+      expect(body.cards).toHaveLength(10);
+      expect(body.cards[0]).toMatchObject({
+        text: 'あ'.repeat(100),
+        category: 'random',
+        generated: true,
+      });
+      expect(body.cards[1]).toMatchObject({
+        text: 'お題1',
+        category: 'food',
+        generated: true,
+      });
+      expect(db.inserts.filter(i => i.query.includes('INSERT INTO cards'))).toHaveLength(10);
     });
 
-    it('context fields are optional', async () => {
+    it('context fields are optional and non-positive count clamps to 1', async () => {
+      const generated = [
+        { text: '公園を散歩する', category: 'chill' },
+        { text: '余分なカード', category: 'adventure' },
+      ];
+      const fetchMock = mockGeminiResponse(JSON.stringify(generated));
       const env = makeEnv(db);
+
+      const res = await app.request('http://example.com/api/cards/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count: 0 }),
+      }, env);
+
+      expect(res.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(String(init.body)).toContain('1枚のカードを生成してください。');
+
+      const body = await res.json() as { cards: Card[] };
+      expect(body.cards).toHaveLength(1);
+      expect(body.cards[0]).toMatchObject({ text: '公園を散歩する', category: 'chill', generated: true });
+    });
+
+    it('returns 500 without calling fetch when GEMINI_API_KEY is not configured', async () => {
+      fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const env = { ...makeEnv(db), GEMINI_API_KEY: '' };
+
       const res = await app.request('http://example.com/api/cards/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ count: 1 }),
       }, env);
-      // Should not return 400 validation error
-      expect(res.status).not.toBe(400);
+
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ error: 'gemini_api_key_not_configured' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('returns 502 on upstream HTTP failure and malformed JSON payloads', async () => {
+      const env = makeEnv(db);
+      mockGeminiResponse('upstream unavailable', 503);
+      const upstreamErr = await app.request('http://example.com/api/cards/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count: 1 }),
+      }, env);
+      expect(upstreamErr.status).toBe(502);
+      expect(await upstreamErr.json()).toEqual({ error: 'gemini_api_error' });
+
+      mockGeminiResponse('no json array here', 200);
+      const noArrayErr = await app.request('http://example.com/api/cards/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count: 1 }),
+      }, env);
+      expect(noArrayErr.status).toBe(502);
+      expect(await noArrayErr.json()).toEqual({ error: 'invalid_gemini_response' });
+
+      mockGeminiResponse('[{invalid json}]', 200);
+      const badJsonErr = await app.request('http://example.com/api/cards/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count: 1 }),
+      }, env);
+      expect(badJsonErr.status).toBe(502);
+      expect(await badJsonErr.json()).toEqual({ error: 'invalid_gemini_response' });
+    });
+
+    it('enforces the 3 calls per minute rate limit and recovers after 60 seconds', async () => {
+      const fetchMock = mockGeminiResponse(JSON.stringify([{ text: 'テスト', category: 'random' }]));
+      const env = makeEnv(db);
+
+      for (let i = 0; i < 3; i++) {
+        const res = await app.request('http://example.com/api/cards/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ count: 1 }),
+        }, env);
+        expect(res.status).toBe(200);
+      }
+
+      const limited = await app.request('http://example.com/api/cards/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count: 1 }),
+      }, env);
+      expect(limited.status).toBe(429);
+      expect(await limited.json()).toEqual({ error: 'rate_limit_exceeded' });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      vi.advanceTimersByTime(60_000);
+      const recovered = await app.request('http://example.com/api/cards/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count: 1 }),
+      }, env);
+      expect(recovered.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
     });
   });
 
